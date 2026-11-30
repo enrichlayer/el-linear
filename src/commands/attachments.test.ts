@@ -16,6 +16,11 @@ vi.mock("../utils/linear-service.js", () => ({
 	createLinearService: vi.fn().mockResolvedValue(mockLinearService),
 }));
 
+const mockRawRequest = vi.fn();
+vi.mock("../utils/graphql-service.js", () => ({
+	createGraphQLService: vi.fn(async () => ({ rawRequest: mockRawRequest })),
+}));
+
 const mockListAttachments = vi.fn();
 const mockCreateAttachment = vi.fn();
 const mockDeleteAttachment = vi.fn();
@@ -225,6 +230,76 @@ describe("attachments commands", () => {
 	});
 
 	describe("attachments create", () => {
+		it("posts an inline image comment without updating issue prose or creating a Resource", async () => {
+			const url = "https://uploads.linear.app/asset/screen(2).PNG";
+			mockResolveIssueId.mockResolvedValue("issue-uuid-1");
+			mockUploadFile.mockResolvedValue({
+				success: true,
+				filename: "screen.PNG",
+				assetUrl: url,
+			});
+			mockRawRequest.mockResolvedValue({
+				commentCreate: { success: true, comment: { id: "comment-id" } },
+			});
+			const program = createTestProgram();
+			setupAttachmentsCommands(program);
+			await runCommand(program, [
+				"attachments",
+				"create",
+				"ISSUE-1",
+				"--file",
+				"screen.PNG",
+				"--title",
+				"Search [result]\nmobile",
+			]);
+			expect(mockRawRequest).toHaveBeenCalledTimes(1);
+			expect(mockRawRequest).toHaveBeenCalledWith(
+				expect.stringContaining("commentCreate"),
+				{
+					input: {
+						issueId: "issue-uuid-1",
+						body: "![Search \\[result\\] mobile](https://uploads.linear.app/asset/screen%282%29.PNG)",
+					},
+				},
+			);
+			expect(mockCreateAttachment).not.toHaveBeenCalled();
+			expect(mockOutputSuccess).toHaveBeenCalledWith({
+				placement: "inline",
+				commentId: "comment-id",
+				title: "Search [result]\nmobile",
+				url,
+			});
+		});
+
+		it("creates a traditional resource when --resource is passed for an image", async () => {
+			const url = "https://uploads.linear.app/asset/screen.png";
+			const resource = { id: "attachment-id", url, title: "screen.png" };
+			mockResolveIssueId.mockResolvedValue("issue-uuid-1");
+			mockUploadFile.mockResolvedValue({
+				success: true,
+				filename: "screen.png",
+				assetUrl: url,
+			});
+			mockCreateAttachment.mockResolvedValue(resource);
+			const program = createTestProgram();
+			setupAttachmentsCommands(program);
+			await runCommand(program, [
+				"attachments",
+				"create",
+				"ISSUE-1",
+				"--file",
+				"screen.png",
+				"--resource",
+			]);
+			expect(mockCreateAttachment).toHaveBeenCalledWith({
+				issueId: "issue-uuid-1",
+				url,
+				title: "screen.png",
+			});
+			expect(mockRawRequest).not.toHaveBeenCalled();
+			expect(mockOutputSuccess).toHaveBeenCalledWith(resource);
+		});
+
 		it("uploads file and creates attachment on issue", async () => {
 			mockResolveIssueId.mockResolvedValue("issue-uuid-1");
 			mockUploadFile.mockResolvedValue({
