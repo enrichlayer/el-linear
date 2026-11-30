@@ -5,9 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@apm-js-collab/code-transformer-bundler-plugins@0.7.1':
-    hash: d027750c4e8b974fe193210c0fd3466533faa6903ba3c911ac83a160f18182fb
-    path: patches/@apm-js-collab__code-transformer-bundler-plugins@0.7.1.patch
+  '@apm-js-collab/code-transformer-bundler-plugins@0.7.1': d027750c4e8b974fe193210c0fd3466533faa6903ba3c911ac83a160f18182fb
 
 importers:
 
@@ -21,7 +19,7 @@ importers:
         version: 103.0.0(graphql@17.0.2)
       commander:
         specifier: ^15.0.0
-        version: 15.0.0
+        version: 15.1.0
       graphql:
         specifier: ^17.0.1
         version: 17.0.2
@@ -825,8 +823,8 @@ packages:
     resolution: {integrity: sha512-ouuZd4/dm2Sw5Gmqy6bGyNNNe1qt9RpmxveLSO7KcgsTnU7RXfsw+/bukWGo1abgBiMAic068rclZsO4IWmmxQ==}
     engines: {node: '>= 12'}
 
-  commander@15.0.0:
-    resolution: {integrity: sha512-z67u4ZhzCL/Tydu1lJARtEZYWbWaN7oYLHbsuzocr6y4N6WZAagG3RQ4FW61V1/0+jImpj293XfrcYnd1qxtPg==}
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
     engines: {node: '>=22.12.0'}
 
   debug@4.4.3:
@@ -1745,7 +1743,7 @@ snapshots:
 
   cli-width@4.1.0: {}
 
-  commander@15.0.0: {}
+  commander@15.1.0: {}
 
   debug@4.4.3:
     dependencies:
