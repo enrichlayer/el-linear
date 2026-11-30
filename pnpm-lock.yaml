@@ -5,9 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@apm-js-collab/code-transformer-bundler-plugins@0.7.1':
-    hash: d027750c4e8b974fe193210c0fd3466533faa6903ba3c911ac83a160f18182fb
-    path: patches/@apm-js-collab__code-transformer-bundler-plugins@0.7.1.patch
+  '@apm-js-collab/code-transformer-bundler-plugins@0.7.1': d027750c4e8b974fe193210c0fd3466533faa6903ba3c911ac83a160f18182fb
 
 importers:
 
@@ -18,13 +16,13 @@ importers:
         version: 8.8.0(@types/node@26.6.6)
       '@linear/sdk':
         specifier: ^103.0.0
-        version: 103.0.0(graphql@17.0.2)
+        version: 103.0.0(graphql@17.1.0)
       commander:
         specifier: ^15.0.0
         version: 15.0.0
       graphql:
         specifier: ^17.0.1
-        version: 17.0.2
+        version: 17.1.0
       picocolors:
         specifier: ^1.1.1
         version: 1.1.1
@@ -891,9 +889,9 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  graphql@17.0.2:
-    resolution: {integrity: sha512-FRWbddMxfkjiB7z+aQDWIR+E34xo9I8c9mtK2RPv8PmMzKRvrdsreHL/Ui/TmwHJfhHChEtsFPyMHKI+xuarQQ==}
-    engines: {node: ^22.0.0 || ^24.0.0 || ^25.0.0 || >=26.0.0}
+  graphql@17.1.0:
+    resolution: {integrity: sha512-JKCOa7rSQNrket/JFhuua86hljUO+IIpyUHfKxlKD6FEfbrLX8jc1FDrA0KPKI+s8OspBCF/5npYccAICHXPpQ==}
+    engines: {node: ^22.0.0 || ^24.0.0 || >=26.0.0}
 
   iconv-lite@0.7.3:
     resolution: {integrity: sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==}
@@ -1330,9 +1328,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.1':
     optional: true
 
-  '@graphql-typed-document-node/core@3.2.0(graphql@17.0.2)':
+  '@graphql-typed-document-node/core@3.2.0(graphql@17.1.0)':
     dependencies:
-      graphql: 17.0.2
+      graphql: 17.1.0
 
   '@inquirer/ansi@2.1.0': {}
 
@@ -1464,9 +1462,9 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@linear/sdk@103.0.0(graphql@17.0.2)':
+  '@linear/sdk@103.0.0(graphql@17.1.0)':
     dependencies:
-      '@graphql-typed-document-node/core': 3.2.0(graphql@17.0.2)
+      '@graphql-typed-document-node/core': 3.2.0(graphql@17.1.0)
     transitivePeerDependencies:
       - graphql
 
@@ -1819,7 +1817,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  graphql@17.0.2: {}
+  graphql@17.1.0: {}
 
   iconv-lite@0.7.3:
     dependencies:
