@@ -18,12 +18,12 @@ export function extractEmbeds(content: string | null | undefined): Embed[] {
 
 	const cleanedContent = stripCodeContexts(content);
 	const embeds: Embed[] = [];
-	const imageRegex = /!\[([^\]]*)\]\(([^)]+)\)/g;
+	const imageRegex = /!\[((?:\\.|[^\]\\])*)\]\(([^)]+)\)/g;
 	const linkRegex = /(?<!!)\[([^\]]+)\]\(([^)]+)\)/g;
 	const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
 
 	for (const match of cleanedContent.matchAll(imageRegex)) {
-		const label = match[1] || "file";
+		const label = match[1]?.replace(/\\([\\[\]])/g, "$1") || "file";
 		const url = match[2];
 		if (isLinearUploadUrl(url)) {
 			embeds.push({ label, url, expiresAt });
