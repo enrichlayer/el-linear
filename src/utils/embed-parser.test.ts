@@ -5,6 +5,13 @@ import {
 	isLinearUploadUrl,
 } from "./embed-parser.js";
 
+it("reads inline screenshots whose titles contain escaped Markdown brackets", () => {
+	const url = "https://uploads.linear.app/asset/screen%282%29.png";
+	expect(extractEmbeds(`![Screen \\[2\\]](${url})`)).toMatchObject([
+		{ label: "Screen [2]", url },
+	]);
+});
+
 describe("isLinearUploadUrl", () => {
 	it("returns true for uploads.linear.app URLs", () => {
 		expect(isLinearUploadUrl("https://uploads.linear.app/abc/def.png")).toBe(
