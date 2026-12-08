@@ -35,6 +35,7 @@ import {
 } from "./config/paths.js";
 import { resolveRepoLinearProfile } from "./config/repo-profile.js";
 import { initCliSentry } from "./sentry.js";
+import { resolveEffectiveFormat } from "./utils/format-preference.js";
 import { logger } from "./utils/logger.js";
 import { applyIpv4Preference } from "./utils/network-preference.js";
 import {
@@ -92,7 +93,7 @@ program
 	.option("--json", "output as JSON (default, accepted for compatibility)")
 	.option(
 		"--format <kind>",
-		"output format: json (default, structured envelope) or summary (human-readable)",
+		"output format: json (default, structured envelope) or summary (human-readable; also settable via EL_LINEAR_FORMAT)",
 		"json",
 	)
 	.option(
@@ -134,39 +135,24 @@ program.hook("preAction", (_thisCommand: Command, actionCommand: Command) => {
 	}
 	// Subcommand --format wins over the global flag (commander resolves
 	// options closest to the action), so `optsWithGlobals` returns the
-	// subcommand value when one is set. We accept any of the per-command
-	// formats (table/md/csv) silently — those take a different code path
-	// inside the handler and never reach outputSuccess. The global
-	// behavior only triggers for `summary`.
-	const fmt =
-		typeof rootOpts.format === "string"
-			? rootOpts.format.toLowerCase()
-			: "json";
-	if (fmt === "summary") {
-		setOutputFormat("summary");
-	} else if (fmt === "json") {
-		setOutputFormat("json");
-	} else if (
-		fmt === "table" ||
-		fmt === "md" ||
-		fmt === "markdown" ||
-		fmt === "csv"
-	) {
-		// Per-subcommand format: no global state change. The subcommand
-		// owns its own output path.
-		setOutputFormat("json");
-	} else {
-		// Match outputSuccess's stable JSON-on-stdout shape so machine
-		// callers always get a parseable error envelope on stdout. We
-		// can't route through handleAsyncCommand here — preAction runs
-		// before the action handler.
-		const msg =
-			`Unknown --format: "${rootOpts.format}". Use one of: json, summary` +
-			" (per-command formats table/md/csv are also accepted on issues" +
-			" list/search and projects list).";
-		process.stdout.write(`${JSON.stringify({ error: msg }, null, 2)}\n`);
+	// subcommand value when one is set. Explicit --format / --json / --jq / --raw
+	// take precedence over EL_LINEAR_FORMAT (DEV-17557).
+	const formatSource = actionCommand.getOptionValueSourceWithGlobals("format");
+	const resolvedFmt = resolveEffectiveFormat({
+		formatFromCli: formatSource === "cli",
+		flagFormat:
+			typeof rootOpts.format === "string" ? rootOpts.format : undefined,
+		jsonFlag: Boolean(rootOpts.json),
+		jqOrRaw: Boolean(rootOpts.jq || rootOpts.raw),
+		envFormat: process.env.EL_LINEAR_FORMAT,
+	});
+	if (!resolvedFmt.ok) {
+		process.stdout.write(
+			`${JSON.stringify({ error: resolvedFmt.error }, null, 2)}\n`,
+		);
 		process.exit(1);
 	}
+	setOutputFormat(resolvedFmt.format);
 	// `--profile <name>` is highest-priority. preAction runs BEFORE the
 	// command body, which is BEFORE getApiToken / loadConfig fire — so
 	// setting the override here means the rest of the run picks up the
