@@ -202,7 +202,7 @@ interface IssueMutationFields {
  * `id` required (the issue to update) and the create-only initial-state
  * fields (`teamInput` / `subscriberIds` / `templateId`) omitted.
  */
-export interface UpdateIssueArgs extends IssueMutationFields {
+export interface UpdateIssueArgs extends Omit<IssueMutationFields, "estimate"> {
 	/** Issue identifier (e.g. `DEV-3592`) or UUID. Required. */
 	id: string;
 	/**
@@ -210,6 +210,11 @@ export interface UpdateIssueArgs extends IssueMutationFields {
 	 * (`undefined` leaves it unchanged; a UUID/number/name moves it.)
 	 */
 	cycleId?: string | null;
+	/**
+	 * On update, `null` clears the issue's estimate.
+	 * (`undefined` leaves it unchanged.)
+	 */
+	estimate?: number | null;
 }
 
 /**

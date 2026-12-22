@@ -26,6 +26,95 @@ export function parsePositiveInt(value: string, flagName: string): number {
 }
 
 /**
+ * Parse a complexity estimate passed via `--estimate <points>` (DEV-18420).
+ * Accepts non-negative integers only (`0` is validated against the team's
+ * `issueEstimationAllowZero` setting when team metadata is available).
+ */
+export function parseEstimate(value: string): number {
+	const trimmed = value.trim();
+	if (!/^\d+$/.test(trimmed)) {
+		throw invalidParameterError(
+			"--estimate",
+			`"${value}" is not a valid non-negative integer estimate.`,
+		);
+	}
+	const n = Number.parseInt(trimmed, 10);
+	if (!Number.isSafeInteger(n) || n < 0 || n > 100) {
+		throw invalidParameterError(
+			"--estimate",
+			`"${value}" is out of range (expected an integer between 0 and 100).`,
+		);
+	}
+	return n;
+}
+
+export interface TeamEstimationScale {
+	key?: string | null;
+	name?: string | null;
+	issueEstimationType?: string | null;
+	issueEstimationAllowZero?: boolean | null;
+	issueEstimationExtended?: boolean | null;
+}
+
+/**
+ * Return the allowed numeric estimates for a Linear team's native estimation
+ * scale (`issueEstimationType`), or `null` when the scale type is unknown.
+ * Returns `[]` when estimation is disabled (`notUsed`).
+ */
+export function allowedEstimatesForScale(
+	scale: TeamEstimationScale,
+): number[] | null {
+	const type = scale.issueEstimationType;
+	if (!type) return null;
+	const extended = scale.issueEstimationExtended === true;
+	const allowZero = scale.issueEstimationAllowZero === true;
+	let base: number[] | null = null;
+	switch (type) {
+		case "notUsed":
+			return [];
+		case "fibonacci":
+		case "tShirt":
+			base = extended ? [1, 2, 3, 5, 8, 13, 21] : [1, 2, 3, 5, 8];
+			break;
+		case "exponential":
+			base = extended ? [1, 2, 4, 8, 16, 32, 64] : [1, 2, 4, 8, 16];
+			break;
+		case "linear":
+			base = extended ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : [1, 2, 3, 4, 5];
+			break;
+		default:
+			return null;
+	}
+	return allowZero ? [0, ...base] : base;
+}
+
+/**
+ * Validate a parsed estimate against the target Linear team's active scale.
+ * Fails loudly when estimation is disabled on the team or when the value is
+ * not on the team's configured scale.
+ */
+export function validateEstimateForTeamScale(
+	estimate: number,
+	scale: TeamEstimationScale,
+): void {
+	const allowed = allowedEstimatesForScale(scale);
+	if (allowed === null) return;
+	const teamLabel = scale.key || scale.name || "this team";
+	if (allowed.length === 0) {
+		throw invalidParameterError(
+			"--estimate",
+			`Team ${teamLabel} has Linear issue estimation disabled (issueEstimationType="notUsed"). Enable estimation on the team first.`,
+		);
+	}
+	if (!allowed.includes(estimate)) {
+		throw invalidParameterError(
+			"--estimate",
+			`"${estimate}" is not on team ${teamLabel}'s ${scale.issueEstimationType} scale. Allowed values: ${allowed.join(", ")}.`,
+		);
+	}
+}
+
+/**
  * Parse a single priority value (for `issues create --priority`, `issues update --priority`).
  *
  * Accepts:

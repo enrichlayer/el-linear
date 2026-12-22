@@ -94,9 +94,12 @@ import {
 	formatTable,
 } from "../utils/table-formatter.js";
 import {
+	parseEstimate,
 	parsePositiveInt,
 	parsePriorityFilter,
 	splitList,
+	type TeamEstimationScale,
+	validateEstimateForTeamScale,
 	validateIssueId,
 	validatePriority,
 } from "../utils/validators.js";
@@ -209,6 +212,9 @@ function validateUpdateOptions(options: OptionValues): void {
 	if (options.cycle && options.clearCycle) {
 		throw new Error("Cannot use --cycle and --clear-cycle together");
 	}
+	if (options.estimate !== undefined && options.clearEstimate) {
+		throw new Error("Cannot use --estimate and --clear-estimate together");
+	}
 	if (options.labelBy && !options.labels) {
 		throw new Error("--label-by requires --labels to be specified");
 	}
@@ -284,6 +290,11 @@ function buildUpdateArgs(
 		description: options.description,
 		statusId: options.status,
 		priority: priorityInput ? validatePriority(priorityInput) : undefined,
+		estimate: options.clearEstimate
+			? null
+			: options.estimate !== undefined
+				? parseEstimate(String(options.estimate))
+				: undefined,
 		assigneeId,
 		delegateId,
 		projectId: options.project,
@@ -296,6 +307,66 @@ function buildUpdateArgs(
 		cycleId: options.cycle || (options.clearCycle ? null : undefined),
 		dueDate: options.dueDate || (options.clearDueDate ? null : undefined),
 	};
+}
+
+const UUID_LIKE_RE =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Fetch the target team's native Linear estimation scale and validate
+ * `estimate` against it (DEV-18420). Skips gracefully if the GraphQL mock/endpoint
+ * omits the team estimation fields.
+ */
+async function validateTeamEstimate(
+	estimate: number,
+	target: { teamIdOrKey?: string; issueId?: string },
+	graphQLService: GraphQLService,
+): Promise<void> {
+	if (typeof graphQLService.rawRequest !== "function") return;
+	let scale: TeamEstimationScale | null = null;
+	if (target.issueId) {
+		const res = await graphQLService.rawRequest<{
+			issue?: { team?: TeamEstimationScale | null } | null;
+		}>(
+			`query($id: String!) {
+				issue(id: $id) {
+					team { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended }
+				}
+			}`,
+			{ id: target.issueId },
+		);
+		scale = res?.issue?.team ?? null;
+	} else if (target.teamIdOrKey) {
+		if (UUID_LIKE_RE.test(target.teamIdOrKey)) {
+			const res = await graphQLService.rawRequest<{
+				team?: TeamEstimationScale | null;
+			}>(
+				`query($id: String!) {
+					team(id: $id) { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended }
+				}`,
+				{ id: target.teamIdOrKey },
+			);
+			scale = res?.team ?? null;
+		} else {
+			const res = await graphQLService.rawRequest<{
+				teams?: { nodes?: TeamEstimationScale[] } | null;
+			}>(
+				`query {
+					teams { nodes { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended } }
+				}`,
+				{},
+			);
+			const wanted = target.teamIdOrKey.toLowerCase();
+			scale =
+				res?.teams?.nodes?.find(
+					(t) =>
+						t.key?.toLowerCase() === wanted || t.name?.toLowerCase() === wanted,
+				) ?? null;
+		}
+	}
+	if (scale?.issueEstimationType) {
+		validateEstimateForTeamScale(estimate, scale);
+	}
 }
 
 /**
@@ -1393,6 +1464,18 @@ async function handleCreateIssue(
 		graphQLService,
 	);
 
+	const parsedEstimate =
+		options.estimate !== undefined
+			? parseEstimate(String(options.estimate))
+			: undefined;
+	if (parsedEstimate !== undefined) {
+		await validateTeamEstimate(
+			parsedEstimate,
+			{ teamIdOrKey: teamId || teamInput },
+			graphQLService,
+		);
+	}
+
 	const result = await withProjectResolverEnrichment(
 		() =>
 			issuesService.createIssue({
@@ -1406,6 +1489,7 @@ async function handleCreateIssue(
 				assigneeId,
 				delegateId,
 				priority,
+				...(parsedEstimate !== undefined ? { estimate: parsedEstimate } : {}),
 				projectId: options.project,
 				statusId: status,
 				labelIds: labelIds.length > 0 ? labelIds : undefined,
@@ -1682,6 +1766,8 @@ const UPDATE_FIELD_OPTION_KEYS = [
 	"appendDescription",
 	"status",
 	"priority",
+	"estimate",
+	"clearEstimate",
 	"assignee",
 	"delegate",
 	"clearDelegate",
@@ -1831,6 +1917,14 @@ async function handleUpdateIssue(
 			? await resolveMemberWithRegistry(options.delegate as string)
 			: undefined;
 	const updateArgs = buildUpdateArgs(issueId, options, assigneeId, delegateId);
+	if (typeof updateArgs.estimate === "number") {
+		const resolvedForScale = await linearService.resolveIssueId(issueId);
+		await validateTeamEstimate(
+			updateArgs.estimate,
+			{ issueId: resolvedForScale },
+			graphQLService,
+		);
+	}
 	const result = await withProjectResolverEnrichment(
 		() => issuesService.updateIssue(updateArgs, options.labelBy || "adding"),
 		{
@@ -2284,6 +2378,10 @@ export function setupIssuesCommands(program: Command): void {
 			"-p, --priority <priority>",
 			"priority: name (none/urgent/high/medium/normal/low) or number (0-4)",
 		)
+		.option(
+			"--estimate <points>",
+			"complexity estimate matching the team's Linear estimation scale (e.g. Fibonacci: 1, 2, 3, 5, 8)",
+		)
 		.option("--project <project>", "add to project (name or ID)")
 		.option("--team <team>", "team key or name (default: from config)")
 		.option(
@@ -2468,6 +2566,11 @@ export function setupIssuesCommands(program: Command): void {
 			"-p, --priority <priority>",
 			"new priority: name (none/urgent/high/medium/normal/low) or number (0-4)",
 		)
+		.option(
+			"--estimate <points>",
+			"complexity estimate matching the team's Linear estimation scale (e.g. Fibonacci: 1, 2, 3, 5, 8)",
+		)
+		.option("--clear-estimate", "clear the issue estimate")
 		.option("--assignee <assignee>", "new assignee (name, alias, or UUID)")
 		.option(
 			"--delegate <delegate>",
