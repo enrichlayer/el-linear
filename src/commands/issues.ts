@@ -52,7 +52,9 @@ import {
 	bypassesDuplicateHardBlock,
 	DEFAULT_DUPLICATE_THRESHOLD,
 	DEFAULT_HARD_BLOCK_THRESHOLD,
+	DEFAULT_MIN_SHARED_TOKENS,
 	formatDuplicateBlock,
+	hasHardBlockingDuplicate,
 	scoreDuplicateCandidates,
 	tokenizeTitle,
 } from "../utils/duplicate-detection.js";
@@ -764,8 +766,8 @@ function buildDescriptionWithAttachments(
 /**
  * DEV-4823: create-time duplicate-detection gate. Searches the title's
  * salient keywords (including closed issues), scores candidates by Jaccard
- * title-overlap, and — for a candidate at/above the hard-block threshold —
- * throws, listing the matches.
+ * title-overlap, and — for an open candidate at/above the hard-block threshold
+ * — throws, listing the matches.
  *
  * DEV-5590: two-tier since the single-threshold gate measured a 52.2%
  * override rate (score alone didn't separate genuine duplicates from
@@ -775,6 +777,13 @@ function buildDescriptionWithAttachments(
  * as a warning, creation proceeds, and the fire is recorded as `advisory` —
  * excluded from the override-rate denominator (only `blocked`/`overridden`
  * count). At/above the hard-block floor, behavior is unchanged from DEV-4823.
+ *
+ * DEV-18367: 60d telemetry still showed a 65.8% override rate driven by
+ * short-overlap boilerplate matches and already-closed issues. Matches now
+ * require at least {@link DEFAULT_MIN_SHARED_TOKENS} shared non-stopword tokens
+ * (with expanded domain stopwords), and terminal-state candidates (`completed`,
+ * `canceled`, `duplicate`) are always advisory-only — they may still surface a
+ * warning at high similarity, but never hard-block creation.
  *
  * Bypassed by `--skip-validation` and
  * `config.validation.duplicateDetection: false` / `validation.enabled: false`.
@@ -806,8 +815,9 @@ async function enforceNoDuplicateIssue(
 	}
 
 	const keywords = [...tokenizeTitle(title)];
-	if (keywords.length === 0) {
-		// Nothing distinctive to search on — can't meaningfully detect a dupe.
+	if (keywords.length < DEFAULT_MIN_SHARED_TOKENS) {
+		// Fewer distinctive tokens than the minimum shared-token floor — no
+		// candidate can match, so skip the search.
 		return;
 	}
 	const threshold =
@@ -823,8 +833,9 @@ async function enforceNoDuplicateIssue(
 	try {
 		candidates = await issuesService.searchIssues({
 			query: keywords.join(" "),
-			// Include Done/Canceled — a closed-out duplicate is still a duplicate
-			// (the motivating DEV-4816 was already Canceled).
+			// Include Done/Canceled — terminal matches remain surfaced as
+			// advisory warnings at high similarity (never hard-blocking,
+			// DEV-18367).
 			excludeTerminalStates: false,
 			// Linear ranks the full-text matches; cap the window at 50 so a real
 			// dupe on a high-traffic keyword set is unlikely to rank out of view,
@@ -881,10 +892,12 @@ async function enforceNoDuplicateIssue(
 		candidateCount: matches.length,
 	} as const;
 
-	// DEV-5590: below the hard-block floor, warn and proceed — never forces a
-	// stop, so there's nothing to "override". Recorded as `advisory` (visible
-	// in the raw ledger, excluded from the override-rate metric).
-	if (matches[0].score < hardBlockThreshold) {
+	// DEV-5590 / DEV-18367: below the hard-block floor — or when every
+	// high-similarity candidate is already in a terminal state (`completed` /
+	// `canceled` / `duplicate`) — warn and proceed. Never forces a stop, so
+	// there's nothing to "override". Recorded as `advisory` (visible in the
+	// raw ledger, excluded from the override-rate metric).
+	if (!hasHardBlockingDuplicate(matches, hardBlockThreshold)) {
 		await emitGateEvent("el-linear", "issues create", {
 			...gateEvent,
 			outcome: "advisory",
