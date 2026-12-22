@@ -21,7 +21,7 @@
  * stopwords/numbers, and score by |intersection| / |union| of the token sets.
  */
 
-import type { LinearIssue } from "../types/linear.js";
+import { type LinearIssue, TERMINAL_STATE_TYPES } from "../types/linear.js";
 
 /**
  * Default similarity threshold above which a candidate is treated as a
@@ -75,14 +75,25 @@ export const DEFAULT_DUPLICATE_THRESHOLD = 0.35;
 export const DEFAULT_HARD_BLOCK_THRESHOLD = 0.6;
 
 /**
+ * Minimum number of shared non-stopword tokens required before a candidate can
+ * trigger either an advisory warning or a hard block — DEV-18367.
+ *
+ * Telemetry measured a 65.8% override rate over 60d on `issues-create-dup`
+ * even after DEV-5590 raised the hard-block threshold to 0.6: short or heavily
+ * stopworded titles sharing only 1–2 generic words can still produce a high
+ * Jaccard ratio (e.g. 2/2 = 1.0 or 2/3 = 0.67). Requiring at least 3 shared
+ * distinctive tokens eliminates short-overlap false positives while keeping
+ * genuine multi-token duplicates intact.
+ */
+export const DEFAULT_MIN_SHARED_TOKENS = 3;
+
+/**
  * Function words and issue-boilerplate tokens that carry no topical signal.
  * Dropping them keeps the Jaccard score driven by the distinctive nouns
  * (`scripts`, `mjs`, `typescript`) rather than by glue words every title
- * shares. Type-indicating verbs (`add`, `fix`, `migrate`, …) are deliberately
- * NOT stopworded: `migrate` is a genuine topical signal in the motivating
- * dupe pair, and two unrelated "Add X" issues already score low because their
- * *other* tokens differ — keeping the verb inflates the score by at most one
- * shared token, not enough to false-positive.
+ * shares. Distinctive action verbs (`migrate`, `rewrite`, …) remain salient,
+ * while high-frequency generic CRUD/refactor verbs are dropped in
+ * {@link BOILERPLATE_STOPWORDS}.
  */
 const STOPWORDS = new Set([
 	"a",
@@ -113,22 +124,22 @@ const STOPWORDS = new Set([
 ]);
 
 /**
- * Tool-name and CLI-scaffolding boilerplate — DEV-4830. These tokens appear in
- * a large fraction of this workspace's titles ("Add --X flag to el-linear
- * issues create", "… el-git pipeline watch", …) regardless of topic, so they
- * inflate Jaccard between genuinely-distinct issues that merely touch the same
- * command surface. A retrospective precision sweep over 288 DEV titles showed
- * the "Add --X flag to el-linear issues create" family scoring 0.45–0.60 (all
- * false positives) purely on shared boilerplate; dropping these tokens pushes
- * that family to 0.17–0.25 while every genuine duplicate stayed ≥ 0.35 (the
- * motivating DEV-4816↔DEV-4818 pair holds at 0.40). Total fires 29 → 19.
+ * Tool-name, CLI-scaffolding, and engineering-workflow boilerplate — DEV-4830,
+ * expanded in DEV-18367. These tokens appear in a large fraction of workspace
+ * titles ("Add --X flag to el-linear issues create", "Cycle 3 Wave 2: Split
+ * god-file … into domain modules (<500 LOC)", "Fix zero-coverage test check in
+ * factory worker …") regardless of topic, so they inflate Jaccard between
+ * genuinely distinct sibling issues that merely share a workflow or command
+ * surface.
  *
  * Note the el-tool prefixes split on `-` first, so `el-linear` arrives here as
  * `el` + `linear`; both fragments are listed. Topical words that happen to be
- * tool *suffixes* (`research`, `telemetry`, `audit`, …) are deliberately NOT
- * listed — they carry real signal in non-tool issues.
+ * tool *suffixes* (`research`, `telemetry`, `audit`, …) and distinctive nouns,
+ * file/command names, error codes, and subsystems are deliberately NOT listed
+ * so real duplicates remain caught.
  */
 const BOILERPLATE_STOPWORDS = new Set([
+	// CLI / el-tool scaffolding (DEV-4830)
 	"el",
 	"cli",
 	"command",
@@ -146,7 +157,65 @@ const BOILERPLATE_STOPWORDS = new Set([
 	"issues",
 	"create",
 	"update",
+	// Engineering / Linear workflow boilerplate (DEV-18367)
+	"add",
+	"batch",
+	"check",
+	"clean",
+	"cycle",
+	"decompose",
+	"delete",
+	"domain",
+	"factory",
+	"file",
+	"files",
+	"fix",
+	"god",
+	"loc",
+	"module",
+	"modules",
+	"phase",
+	"refactor",
+	"remove",
+	"slice",
+	"split",
+	"step",
+	"test",
+	"tests",
+	"tools",
+	"wave",
+	"worker",
+	"zero",
 ]);
+
+/**
+ * Fallback state-name set used only when `issue.state.type` is absent (for
+ * example, legacy fixtures or partial query shapes). When `state.type` is
+ * present — always true on real Linear API responses — `TERMINAL_STATE_TYPES`
+ * is authoritative.
+ */
+const TERMINAL_STATE_NAMES = new Set([
+	"done",
+	"completed",
+	"canceled",
+	"cancelled",
+	"duplicate",
+]);
+
+/**
+ * Whether an issue's workflow state is terminal (`completed` / `canceled` /
+ * `duplicate`). Terminal-state matches are advisory-only in the create-time
+ * duplicate gate and never hard-block creation (DEV-18367).
+ */
+export function isTerminalIssueState(state?: LinearIssue["state"]): boolean {
+	if (!state) {
+		return false;
+	}
+	if (state.type) {
+		return TERMINAL_STATE_TYPES.includes(state.type.toLowerCase());
+	}
+	return TERMINAL_STATE_NAMES.has(state.name.trim().toLowerCase());
+}
 
 /**
  * The one CLI flag that lets a HARD-BLOCKED create proceed.
@@ -184,6 +253,12 @@ export interface DuplicateCandidate {
 	assignee: string;
 	/** Jaccard similarity in [0, 1], rounded to 2 dp for display. */
 	score: number;
+	/**
+	 * True when the candidate is in a terminal workflow state
+	 * (`completed` / `canceled` / `duplicate`). Terminal-state matches stay
+	 * advisory-only and never hard-block creation (DEV-18367).
+	 */
+	isTerminal?: boolean;
 }
 
 /**
@@ -191,9 +266,9 @@ export interface DuplicateCandidate {
  *
  * Splits on any run of non-alphanumeric characters (so `scripts/*.mjs` →
  * `scripts`, `mjs`), lowercases, then drops English stopwords, tool-name /
- * CLI-scaffolding boilerplate (DEV-4830), pure numbers (`52 files` → `files`),
- * and single-character tokens. Returns a Set so downstream set algebra is
- * direct.
+ * CLI-scaffolding and engineering-workflow boilerplate (DEV-4830, DEV-18367),
+ * pure numbers (`52 files` → dropped), and single-character tokens. Returns a
+ * Set so downstream set algebra is direct.
  *
  * Scope: ASCII `[a-z0-9]` only — a title written entirely in a non-Latin
  * script (Cyrillic, CJK, …) tokenizes to the empty set, so the gate fails
@@ -215,10 +290,9 @@ export function tokenizeTitle(title: string): Set<string> {
 }
 
 /**
- * Jaccard similarity of two token sets: |intersection| / |union|.
- * Returns 0 when either set is empty (no signal to compare).
+ * Number of shared tokens between two token sets: |a ∩ b|.
  */
-export function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+export function sharedTokenCount(a: Set<string>, b: Set<string>): number {
 	if (a.size === 0 || b.size === 0) {
 		return 0;
 	}
@@ -228,29 +302,49 @@ export function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
 			intersection++;
 		}
 	}
+	return intersection;
+}
+
+/**
+ * Jaccard similarity of two token sets: |intersection| / |union|.
+ * Returns 0 when either set is empty (no signal to compare).
+ */
+export function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+	if (a.size === 0 || b.size === 0) {
+		return 0;
+	}
+	const intersection = sharedTokenCount(a, b);
 	const union = a.size + b.size - intersection;
 	return union === 0 ? 0 : intersection / union;
 }
 
 /**
- * Score candidate issues against a proposed title and return those at or above
- * `threshold`, sorted by descending similarity (highest first). Candidates
- * with an unparseable/empty title are skipped. `score` is rounded to 2 dp for
- * stable display and tests.
+ * Score candidate issues against a proposed title and return those with at
+ * least `minSharedTokens` shared distinctive tokens and Jaccard similarity at
+ * or above `threshold`, sorted by descending similarity (highest first).
+ * Candidates with an unparseable/empty title are skipped. `score` is rounded
+ * to 2 dp for stable display and tests.
  */
 export function scoreDuplicateCandidates(
 	title: string,
 	candidates: LinearIssue[],
 	threshold: number = DEFAULT_DUPLICATE_THRESHOLD,
+	minSharedTokens: number = DEFAULT_MIN_SHARED_TOKENS,
 ): DuplicateCandidate[] {
 	const titleTokens = tokenizeTitle(title);
-	if (titleTokens.size === 0) {
+	if (titleTokens.size < minSharedTokens) {
 		return [];
 	}
 
 	const scored: DuplicateCandidate[] = [];
 	for (const issue of candidates) {
-		const score = jaccardSimilarity(titleTokens, tokenizeTitle(issue.title));
+		const candidateTokens = tokenizeTitle(issue.title);
+		const intersection = sharedTokenCount(titleTokens, candidateTokens);
+		if (intersection < minSharedTokens) {
+			continue;
+		}
+		const union = titleTokens.size + candidateTokens.size - intersection;
+		const score = union === 0 ? 0 : intersection / union;
 		if (score >= threshold) {
 			scored.push({
 				identifier: issue.identifier,
@@ -258,12 +352,29 @@ export function scoreDuplicateCandidates(
 				state: issue.state?.name ?? "—",
 				assignee: issue.assignee?.name ?? "—",
 				score: Math.round(score * 100) / 100,
+				isTerminal: isTerminalIssueState(issue.state),
 			});
 		}
 	}
 
 	scored.sort((a, b) => b.score - a.score);
 	return scored;
+}
+
+/**
+ * Whether a scored candidate list contains at least one non-terminal issue
+ * meeting `hardBlockThreshold`. Terminal-state candidates (`completed`,
+ * `canceled`, `duplicate`) are always advisory-only and never hard-block
+ * creation (DEV-18367).
+ */
+export function hasHardBlockingDuplicate(
+	candidates: DuplicateCandidate[],
+	hardBlockThreshold: number = DEFAULT_HARD_BLOCK_THRESHOLD,
+): boolean {
+	return candidates.some(
+		(candidate) =>
+			!candidate.isTerminal && candidate.score >= hardBlockThreshold,
+	);
 }
 
 /**
