@@ -58,6 +58,7 @@ import {
 	scoreDuplicateCandidates,
 	tokenizeTitle,
 } from "../utils/duplicate-detection.js";
+import { formatImageMarkdown, isImageFile } from "../utils/file-format.js";
 import { createFileService } from "../utils/file-service.js";
 import { applyFooter } from "../utils/footer.js";
 import { emitGateEvent } from "../utils/gate-telemetry.js";
@@ -129,22 +130,7 @@ import {
 	readIssues,
 } from "./read-shortcut.js";
 
-const IMAGE_EXTENSIONS = new Set([
-	".png",
-	".jpg",
-	".jpeg",
-	".gif",
-	".webp",
-	".svg",
-	".ico",
-]);
-
 const COMMIT_HASH_PREFIX_REGEX = /^[a-f0-9]+ /;
-
-function isImageFile(filename: string): boolean {
-	const ext = filename.lastIndexOf(".");
-	return ext !== -1 && IMAGE_EXTENSIONS.has(filename.slice(ext).toLowerCase());
-}
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -754,10 +740,13 @@ function buildDescriptionWithAttachments(
 	let description = baseDescription;
 	for (const uploadResult of uploadResults) {
 		if (isImageFile(uploadResult.filename)) {
-			const imageMarkdown = `\n\n![${uploadResult.filename}](${uploadResult.assetUrl})`;
+			const imageMarkdown = formatImageMarkdown(
+				uploadResult.filename,
+				uploadResult.assetUrl,
+			);
 			description = description
-				? description + imageMarkdown
-				: imageMarkdown.trimStart();
+				? `${description}\n\n${imageMarkdown}`
+				: imageMarkdown;
 		}
 	}
 	return description;

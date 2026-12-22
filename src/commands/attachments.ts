@@ -1,8 +1,12 @@
 import { basename } from "node:path";
 import type { Command, OptionValues } from "commander";
+import { CREATE_COMMENT_MUTATION } from "../queries/comments.js";
+import type { CreateCommentResponse } from "../queries/comments-types.js";
 import type { LinearAttachment } from "../types/linear.js";
+import { formatImageMarkdown, isImageFile } from "../utils/file-format.js";
 import { createFileService } from "../utils/file-service.js";
 import { createGraphQLAttachmentsService } from "../utils/graphql-attachments-service.js";
+import { createGraphQLService } from "../utils/graphql-service.js";
 import { createLinearService } from "../utils/linear-service.js";
 import { handleAsyncCommand, outputSuccess } from "../utils/output.js";
 import { getRootOpts } from "../utils/root-opts.js";
@@ -52,9 +56,18 @@ export function setupAttachmentsCommands(program: Command): void {
 
 	attachments
 		.command("create <issueId>")
-		.description("Upload a file and attach it to an issue.")
+		.description(
+			"Upload a file. Images appear inline in an issue comment. Other files appear in Resources.",
+		)
 		.requiredOption("--file <path>", "path to file to upload")
-		.option("--title <title>", "attachment title (defaults to filename)")
+		.option(
+			"--title <title>",
+			"image alt text or resource title (defaults to filename)",
+		)
+		.option(
+			"--resource",
+			"add an image to Resources instead of posting it inline",
+		)
 		.action(
 			handleAsyncCommand(
 				async (issueId: string, options: OptionValues, command: Command) => {
@@ -68,12 +81,33 @@ export function setupAttachmentsCommands(program: Command): void {
 						throw new Error(uploadResult.error);
 					}
 
+					const title = options.title || uploadResult.filename;
+					if (!options.resource && isImageFile(uploadResult.filename)) {
+						const service = await createGraphQLService(rootOpts);
+						const body = formatImageMarkdown(title, uploadResult.assetUrl);
+						const { commentCreate } =
+							await service.rawRequest<CreateCommentResponse>(
+								CREATE_COMMENT_MUTATION,
+								{ input: { issueId: resolvedIssueId, body } },
+							);
+						if (!commentCreate.success || !commentCreate.comment) {
+							throw new Error("Failed to post the inline image comment");
+						}
+						outputSuccess({
+							placement: "inline",
+							commentId: commentCreate.comment.id,
+							title,
+							url: uploadResult.assetUrl,
+						});
+						return;
+					}
+
 					const attachmentsService =
 						await createGraphQLAttachmentsService(rootOpts);
 					const attachment = await attachmentsService.createAttachment({
 						issueId: resolvedIssueId,
 						url: uploadResult.assetUrl,
-						title: options.title || uploadResult.filename,
+						title,
 					});
 
 					outputSuccess(attachment);

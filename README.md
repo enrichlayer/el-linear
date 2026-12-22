@@ -1009,6 +1009,12 @@ Never feed a description read *with* the rewrite back into
 attachment links in Linear, and the originals are not recoverable from the
 description afterwards.
 
+### Attach files to issues
+
+`el-linear attachments create ENG-123 --file screenshot.png --title "Account settings"` posts the image in the issue activity with the supplied alt text. Each upload adds a separate comment, preserving the issue description and concurrent edits. For a new issue, `issues create --attachment screenshot.png` embeds the image in the initial description.
+
+Add `--resource` to put an image in Resources and receive an attachment ID. PDFs and other non-image files already use this placement.
+
 ### Read full comment bodies without JSON parsing
 
 `comments read <comment-id>` reads one comment by full UUID, `comment-<hash>`
