@@ -45,6 +45,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 * **quality:** restore a clean full-repository lint baseline (DEV-6142)
 * **labels:** resolve `labels create --team` keys and names before creating the label (DEV-5749)
 
+## [1.50.0](https://github.com/enrichlayer/el-linear/compare/v1.49.0...v1.50.0) (2026-12-22)
+
+
+### Features
+
+* **cli:** add EL_LINEAR_FORMAT env default and compress linear-operations skill (DEV-17557) ([#371](https://github.com/enrichlayer/el-linear/issues/371)) ([339e1ec](https://github.com/enrichlayer/el-linear/commit/339e1ecdb5e08845ef2f38cf6050acd94fd5dc75))
+* **issues:** add --estimate and Linear team scale validation (DEV-18420) ([#375](https://github.com/enrichlayer/el-linear/issues/375)) ([bc60d22](https://github.com/enrichlayer/el-linear/commit/bc60d22b1bf62f67634bf2d59bb9a9ec76acef36))
+
+
+### Bug Fixes
+
+* **cli:** reduce issues-create-dup false positives (DEV-18367) ([#374](https://github.com/enrichlayer/el-linear/issues/374)) ([a0a03bc](https://github.com/enrichlayer/el-linear/commit/a0a03bc16ded41299fe482a760abf9d0e8fdad6e))
+
 ## [1.49.0](https://github.com/enrichlayer/el-linear/compare/v1.48.0...v1.49.0) (2026-11-27)
 
 
