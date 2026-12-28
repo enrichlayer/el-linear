@@ -1721,6 +1721,134 @@ describe("issues commands", () => {
 			);
 			expect(mockCreateIssue).toHaveBeenCalled();
 		});
+
+		// DEV-18367: terminal-state matches (`completed` / `canceled` / `duplicate`)
+		// must stay advisory-only and never hard-block creation, even at score 1.0.
+		it.each([
+			{ name: "Done", type: "completed" },
+			{ name: "Canceled", type: "canceled" },
+			{ name: "Duplicate", type: "duplicate" },
+		])(
+			"treats near-verbatim $name ($type) candidate as advisory-only and creates (DEV-18367)",
+			async (state) => {
+				mockLoadConfig.mockReturnValue(enabledConfig);
+				mockSearchIssues.mockResolvedValue([
+					{
+						...hardBlockCandidate,
+						title: hardBlockTitle,
+						state: { id: `state-${state.type}`, ...state },
+					},
+				]);
+				mockCreateIssue.mockResolvedValue({ id: "x", identifier: "DEV-999" });
+
+				const program = createTestProgram();
+				setupIssuesCommands(program);
+				await runCommand(program, [
+					"issues",
+					"create",
+					hardBlockTitle,
+					...validArgs,
+				]);
+
+				expect(mockCreateIssue).toHaveBeenCalled();
+				expect(process.exit).not.toHaveBeenCalledWith(1);
+				expect(mockOutputWarning).toHaveBeenCalledWith(
+					expect.stringContaining("advisory only"),
+				);
+				expect(mockEmitGateEvent).toHaveBeenCalledWith(
+					"el-linear",
+					"issues create",
+					expect.objectContaining({
+						gate: "issues-create-dup",
+						outcome: "advisory",
+						candidateCount: 1,
+					}),
+				);
+			},
+		);
+
+		it("still hard-blocks when an open near-verbatim candidate coexists with a Done exact match (DEV-18367)", async () => {
+			mockLoadConfig.mockReturnValue(enabledConfig);
+			mockSearchIssues.mockResolvedValue([
+				{
+					id: "done-id",
+					identifier: "DEV-9000",
+					title: hardBlockTitle,
+					state: { id: "s-done", name: "Done", type: "completed" },
+					assignee: { id: "u", name: "Yury" },
+				},
+				hardBlockCandidate,
+			]);
+			mockCreateIssue.mockResolvedValue({ id: "x" });
+
+			const program = createTestProgram();
+			setupIssuesCommands(program);
+			await runCommand(program, [
+				"issues",
+				"create",
+				hardBlockTitle,
+				...validArgs,
+			]);
+
+			expect(mockCreateIssue).not.toHaveBeenCalled();
+			expect(process.exit).toHaveBeenCalledWith(1);
+			expect(mockEmitGateEvent).toHaveBeenCalledWith(
+				"el-linear",
+				"issues create",
+				expect.objectContaining({
+					gate: "issues-create-dup",
+					outcome: "blocked",
+					candidateCount: 2,
+				}),
+			);
+		});
+
+		it("does not trigger on sibling refactor issues or <3 distinctive tokens (DEV-18367)", async () => {
+			mockLoadConfig.mockReturnValue(enabledConfig);
+			mockSearchIssues.mockResolvedValue([
+				{
+					id: "sib-id",
+					identifier: "DEV-18301",
+					title:
+						"Cycle 4 Wave 2: Split god-file cli/el-git/src/pipeline-watch.ts into clean domain modules (<500 LOC)",
+					state: { id: "s", name: "In Progress", type: "started" },
+				},
+			]);
+			mockCreateIssue.mockResolvedValue({ id: "x", identifier: "DEV-999" });
+
+			const program = createTestProgram();
+			setupIssuesCommands(program);
+			await runCommand(program, [
+				"issues",
+				"create",
+				"Cycle 4 Wave 2: Split god-file cli/el-git/src/mr-merge.ts into clean domain modules (<500 LOC)",
+				...validArgs,
+			]);
+
+			expect(mockCreateIssue).toHaveBeenCalled();
+			expect(mockOutputWarning).not.toHaveBeenCalledWith(
+				expect.stringContaining("Possible duplicate"),
+			);
+			expect(mockEmitGateEvent).not.toHaveBeenCalled();
+		});
+
+		it("skips duplicate search when title has fewer than 3 distinctive tokens (DEV-18367)", async () => {
+			mockLoadConfig.mockReturnValue(enabledConfig);
+			mockCreateIssue.mockResolvedValue({ id: "x", identifier: "DEV-999" });
+
+			const program = createTestProgram();
+			setupIssuesCommands(program);
+			await runCommand(program, [
+				"issues",
+				"create",
+				"Fix oauth refresh in factory worker",
+				...validArgs,
+			]);
+
+			expect(mockSearchIssues).not.toHaveBeenCalled();
+			expect(mockCreateIssue).toHaveBeenCalled();
+			expect(mockEmitGateEvent).not.toHaveBeenCalled();
+		});
 	});
 
 	describe("issues create — SOP-label parent gate (DEV-5378)", () => {

@@ -52,7 +52,9 @@ import {
 	bypassesDuplicateHardBlock,
 	DEFAULT_DUPLICATE_THRESHOLD,
 	DEFAULT_HARD_BLOCK_THRESHOLD,
+	DEFAULT_MIN_SHARED_TOKENS,
 	formatDuplicateBlock,
+	hasHardBlockingDuplicate,
 	scoreDuplicateCandidates,
 	tokenizeTitle,
 } from "../utils/duplicate-detection.js";
@@ -93,9 +95,12 @@ import {
 	formatTable,
 } from "../utils/table-formatter.js";
 import {
+	parseEstimate,
 	parsePositiveInt,
 	parsePriorityFilter,
 	splitList,
+	type TeamEstimationScale,
+	validateEstimateForTeamScale,
 	validateIssueId,
 	validatePriority,
 } from "../utils/validators.js";
@@ -193,6 +198,9 @@ function validateUpdateOptions(options: OptionValues): void {
 	if (options.cycle && options.clearCycle) {
 		throw new Error("Cannot use --cycle and --clear-cycle together");
 	}
+	if (options.estimate !== undefined && options.clearEstimate) {
+		throw new Error("Cannot use --estimate and --clear-estimate together");
+	}
 	if (options.labelBy && !options.labels) {
 		throw new Error("--label-by requires --labels to be specified");
 	}
@@ -268,6 +276,11 @@ function buildUpdateArgs(
 		description: options.description,
 		statusId: options.status,
 		priority: priorityInput ? validatePriority(priorityInput) : undefined,
+		estimate: options.clearEstimate
+			? null
+			: options.estimate !== undefined
+				? parseEstimate(String(options.estimate))
+				: undefined,
 		assigneeId,
 		delegateId,
 		projectId: options.project,
@@ -280,6 +293,66 @@ function buildUpdateArgs(
 		cycleId: options.cycle || (options.clearCycle ? null : undefined),
 		dueDate: options.dueDate || (options.clearDueDate ? null : undefined),
 	};
+}
+
+const UUID_LIKE_RE =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Fetch the target team's native Linear estimation scale and validate
+ * `estimate` against it (DEV-18420). Skips gracefully if the GraphQL mock/endpoint
+ * omits the team estimation fields.
+ */
+async function validateTeamEstimate(
+	estimate: number,
+	target: { teamIdOrKey?: string; issueId?: string },
+	graphQLService: GraphQLService,
+): Promise<void> {
+	if (typeof graphQLService.rawRequest !== "function") return;
+	let scale: TeamEstimationScale | null = null;
+	if (target.issueId) {
+		const res = await graphQLService.rawRequest<{
+			issue?: { team?: TeamEstimationScale | null } | null;
+		}>(
+			`query($id: String!) {
+				issue(id: $id) {
+					team { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended }
+				}
+			}`,
+			{ id: target.issueId },
+		);
+		scale = res?.issue?.team ?? null;
+	} else if (target.teamIdOrKey) {
+		if (UUID_LIKE_RE.test(target.teamIdOrKey)) {
+			const res = await graphQLService.rawRequest<{
+				team?: TeamEstimationScale | null;
+			}>(
+				`query($id: String!) {
+					team(id: $id) { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended }
+				}`,
+				{ id: target.teamIdOrKey },
+			);
+			scale = res?.team ?? null;
+		} else {
+			const res = await graphQLService.rawRequest<{
+				teams?: { nodes?: TeamEstimationScale[] } | null;
+			}>(
+				`query {
+					teams { nodes { key name issueEstimationType issueEstimationAllowZero issueEstimationExtended } }
+				}`,
+				{},
+			);
+			const wanted = target.teamIdOrKey.toLowerCase();
+			scale =
+				res?.teams?.nodes?.find(
+					(t) =>
+						t.key?.toLowerCase() === wanted || t.name?.toLowerCase() === wanted,
+				) ?? null;
+		}
+	}
+	if (scale?.issueEstimationType) {
+		validateEstimateForTeamScale(estimate, scale);
+	}
 }
 
 /**
@@ -753,8 +826,8 @@ function buildDescriptionWithAttachments(
 /**
  * DEV-4823: create-time duplicate-detection gate. Searches the title's
  * salient keywords (including closed issues), scores candidates by Jaccard
- * title-overlap, and — for a candidate at/above the hard-block threshold —
- * throws, listing the matches.
+ * title-overlap, and — for an open candidate at/above the hard-block threshold
+ * — throws, listing the matches.
  *
  * DEV-5590: two-tier since the single-threshold gate measured a 52.2%
  * override rate (score alone didn't separate genuine duplicates from
@@ -764,6 +837,13 @@ function buildDescriptionWithAttachments(
  * as a warning, creation proceeds, and the fire is recorded as `advisory` —
  * excluded from the override-rate denominator (only `blocked`/`overridden`
  * count). At/above the hard-block floor, behavior is unchanged from DEV-4823.
+ *
+ * DEV-18367: 60d telemetry still showed a 65.8% override rate driven by
+ * short-overlap boilerplate matches and already-closed issues. Matches now
+ * require at least {@link DEFAULT_MIN_SHARED_TOKENS} shared non-stopword tokens
+ * (with expanded domain stopwords), and terminal-state candidates (`completed`,
+ * `canceled`, `duplicate`) are always advisory-only — they may still surface a
+ * warning at high similarity, but never hard-block creation.
  *
  * Bypassed by `--skip-validation` and
  * `config.validation.duplicateDetection: false` / `validation.enabled: false`.
@@ -795,8 +875,9 @@ async function enforceNoDuplicateIssue(
 	}
 
 	const keywords = [...tokenizeTitle(title)];
-	if (keywords.length === 0) {
-		// Nothing distinctive to search on — can't meaningfully detect a dupe.
+	if (keywords.length < DEFAULT_MIN_SHARED_TOKENS) {
+		// Fewer distinctive tokens than the minimum shared-token floor — no
+		// candidate can match, so skip the search.
 		return;
 	}
 	const threshold =
@@ -812,8 +893,9 @@ async function enforceNoDuplicateIssue(
 	try {
 		candidates = await issuesService.searchIssues({
 			query: keywords.join(" "),
-			// Include Done/Canceled — a closed-out duplicate is still a duplicate
-			// (the motivating DEV-4816 was already Canceled).
+			// Include Done/Canceled — terminal matches remain surfaced as
+			// advisory warnings at high similarity (never hard-blocking,
+			// DEV-18367).
 			excludeTerminalStates: false,
 			// Linear ranks the full-text matches; cap the window at 50 so a real
 			// dupe on a high-traffic keyword set is unlikely to rank out of view,
@@ -870,10 +952,12 @@ async function enforceNoDuplicateIssue(
 		candidateCount: matches.length,
 	} as const;
 
-	// DEV-5590: below the hard-block floor, warn and proceed — never forces a
-	// stop, so there's nothing to "override". Recorded as `advisory` (visible
-	// in the raw ledger, excluded from the override-rate metric).
-	if (matches[0].score < hardBlockThreshold) {
+	// DEV-5590 / DEV-18367: below the hard-block floor — or when every
+	// high-similarity candidate is already in a terminal state (`completed` /
+	// `canceled` / `duplicate`) — warn and proceed. Never forces a stop, so
+	// there's nothing to "override". Recorded as `advisory` (visible in the
+	// raw ledger, excluded from the override-rate metric).
+	if (!hasHardBlockingDuplicate(matches, hardBlockThreshold)) {
 		await emitGateEvent("el-linear", "issues create", {
 			...gateEvent,
 			outcome: "advisory",
@@ -1369,6 +1453,18 @@ async function handleCreateIssue(
 		graphQLService,
 	);
 
+	const parsedEstimate =
+		options.estimate !== undefined
+			? parseEstimate(String(options.estimate))
+			: undefined;
+	if (parsedEstimate !== undefined) {
+		await validateTeamEstimate(
+			parsedEstimate,
+			{ teamIdOrKey: teamId || teamInput },
+			graphQLService,
+		);
+	}
+
 	const result = await withProjectResolverEnrichment(
 		() =>
 			issuesService.createIssue({
@@ -1382,6 +1478,7 @@ async function handleCreateIssue(
 				assigneeId,
 				delegateId,
 				priority,
+				...(parsedEstimate !== undefined ? { estimate: parsedEstimate } : {}),
 				projectId: options.project,
 				statusId: status,
 				labelIds: labelIds.length > 0 ? labelIds : undefined,
@@ -1658,6 +1755,8 @@ const UPDATE_FIELD_OPTION_KEYS = [
 	"appendDescription",
 	"status",
 	"priority",
+	"estimate",
+	"clearEstimate",
 	"assignee",
 	"delegate",
 	"clearDelegate",
@@ -1807,6 +1906,14 @@ async function handleUpdateIssue(
 			? await resolveMemberWithRegistry(options.delegate as string)
 			: undefined;
 	const updateArgs = buildUpdateArgs(issueId, options, assigneeId, delegateId);
+	if (typeof updateArgs.estimate === "number") {
+		const resolvedForScale = await linearService.resolveIssueId(issueId);
+		await validateTeamEstimate(
+			updateArgs.estimate,
+			{ issueId: resolvedForScale },
+			graphQLService,
+		);
+	}
 	const result = await withProjectResolverEnrichment(
 		() => issuesService.updateIssue(updateArgs, options.labelBy || "adding"),
 		{
@@ -2260,6 +2367,10 @@ export function setupIssuesCommands(program: Command): void {
 			"-p, --priority <priority>",
 			"priority: name (none/urgent/high/medium/normal/low) or number (0-4)",
 		)
+		.option(
+			"--estimate <points>",
+			"complexity estimate matching the team's Linear estimation scale (e.g. Fibonacci: 1, 2, 3, 5, 8)",
+		)
 		.option("--project <project>", "add to project (name or ID)")
 		.option("--team <team>", "team key or name (default: from config)")
 		.option(
@@ -2444,6 +2555,11 @@ export function setupIssuesCommands(program: Command): void {
 			"-p, --priority <priority>",
 			"new priority: name (none/urgent/high/medium/normal/low) or number (0-4)",
 		)
+		.option(
+			"--estimate <points>",
+			"complexity estimate matching the team's Linear estimation scale (e.g. Fibonacci: 1, 2, 3, 5, 8)",
+		)
+		.option("--clear-estimate", "clear the issue estimate")
 		.option("--assignee <assignee>", "new assignee (name, alias, or UUID)")
 		.option(
 			"--delegate <delegate>",

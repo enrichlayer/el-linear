@@ -3,9 +3,13 @@ import type { LinearIssue } from "../types/linear.js";
 import {
 	DEFAULT_DUPLICATE_THRESHOLD,
 	DEFAULT_HARD_BLOCK_THRESHOLD,
+	DEFAULT_MIN_SHARED_TOKENS,
 	formatDuplicateBlock,
+	hasHardBlockingDuplicate,
+	isTerminalIssueState,
 	jaccardSimilarity,
 	scoreDuplicateCandidates,
+	sharedTokenCount,
 	tokenizeTitle,
 } from "./duplicate-detection.js";
 
@@ -37,30 +41,50 @@ describe("tokenizeTitle", () => {
 
 	it("drops stopwords, numbers, and single-character tokens", () => {
 		// "to", "from", "the" are stopwords; "52" is a number; "x" is too short.
-		expect(tokenizeTitle("Move 52 files from x the scripts")).toEqual(
-			new Set(["move", "files", "scripts"]),
+		expect(tokenizeTitle("Move 52 templates from x the scripts")).toEqual(
+			new Set(["move", "templates", "scripts"]),
 		);
 	});
 
-	it("keeps type-indicating verbs (they carry topical signal here)", () => {
+	it("keeps distinctive action verbs while dropping generic CRUD boilerplate", () => {
 		expect(tokenizeTitle("Migrate things")).toContain("migrate");
+		expect(
+			tokenizeTitle("Add fix update remove delete refactor clean"),
+		).toEqual(new Set());
 	});
 
 	it("returns an empty set for a title with no salient tokens", () => {
 		expect(tokenizeTitle("to the a of").size).toBe(0);
 	});
 
-	// DEV-4830: tool-name / CLI-scaffolding boilerplate is dropped so it can't
-	// inflate Jaccard between distinct issues that touch the same command.
+	// DEV-4830 + DEV-18367: tool-name / CLI-scaffolding / workflow boilerplate
+	// is dropped so it can't inflate Jaccard between distinct sibling issues.
 	it("drops tool-name and CLI-scaffolding boilerplate tokens", () => {
-		// el-linear splits to el + linear; both, plus issues/create/flag, go.
+		// el-linear splits to el + linear; both, plus add/issues/create/flag, go.
 		expect(
 			tokenizeTitle("Add --checkout flag to el-linear issues create"),
-		).toEqual(new Set(["add", "checkout"]));
+		).toEqual(new Set(["checkout"]));
 		// el-git → el + git; command/cli scaffolding dropped.
 		expect(tokenizeTitle("Standardize el-git pipeline watch command")).toEqual(
 			new Set(["standardize", "pipeline", "watch"]),
 		);
+	});
+
+	// DEV-18367: high-frequency engineering/Linear boilerplate tokens that caused
+	// false positives across sibling refactoring and maintenance issues.
+	it("drops engineering and Linear workflow boilerplate while keeping distinctive nouns (DEV-18367)", () => {
+		expect(
+			tokenizeTitle(
+				"Cycle 4 Wave 2 Phase 1 Step 3 Slice Batch: Split decompose god file files into clean domain module modules (<500 LOC) with zero refactor fix add update remove delete check test tests in cli worker factory tools linear issue issues",
+			),
+		).toEqual(new Set());
+
+		// Distinctive nouns, file/command names, error codes, and subsystems remain.
+		expect(
+			tokenizeTitle(
+				"Cycle 4 Wave 1: Split god-file mr-merge.ts ECONNRESET retry handler in factory worker",
+			),
+		).toEqual(new Set(["mr", "merge", "ts", "econnreset", "retry", "handler"]));
 	});
 
 	it("keeps topical words that are merely tool suffixes", () => {
@@ -118,11 +142,13 @@ describe("scoreDuplicateCandidates — the motivating DEV-4816 ↔ DEV-4818 pair
 		const matches = scoreDuplicateCandidates(NEW_TITLE, [EXISTING]);
 		expect(matches).toHaveLength(1);
 		expect(matches[0].identifier).toBe("DEV-4818");
-		// Jaccard for this pair is 0.40 — above the 0.35 default.
+		// Jaccard for this pair is 0.50 (4/8 after dropping `files`/`tests`) —
+		// above the 0.35 default and still below the 0.60 hard-block floor.
 		expect(matches[0].score).toBeGreaterThanOrEqual(
 			DEFAULT_DUPLICATE_THRESHOLD,
 		);
-		expect(matches[0].score).toBeCloseTo(0.4, 2);
+		expect(matches[0].score).toBeCloseTo(0.5, 2);
+		expect(matches[0].isTerminal).toBe(false);
 	});
 
 	it("carries state and assignee through for the block", () => {
@@ -182,29 +208,187 @@ describe("scoreDuplicateCandidates — does not false-positive on same-domain is
 		expect(matches).toEqual([]);
 	});
 
-	// The genuine sibling (projects-create dup detection) DOES still fire —
-	// shared distinctive tokens (duplicate, detection) push it to 0.44.
-	it("still flags the genuinely-related sibling above the default threshold", () => {
+	// The genuine duplicate sharing >= 3 distinctive tokens DOES still fire.
+	it("still flags a true open duplicate sharing >= 3 distinctive tokens", () => {
 		const matches = scoreDuplicateCandidates(
-			"Add duplicate detection to el-linear issues create",
+			"Add duplicate detection guard to el-linear issues create",
 			[
 				issue(
 					"DEV-3604",
-					"Add projects create command with duplicate detection",
+					"Add projects create command with duplicate detection guard",
+					{ state: { id: "s", name: "In Progress", type: "started" } },
 				),
 			],
 		);
 		expect(matches).toHaveLength(1);
 		expect(matches[0].identifier).toBe("DEV-3604");
+		expect(matches[0].isTerminal).toBe(false);
+		expect(hasHardBlockingDuplicate(matches)).toBe(true);
+	});
+
+	// DEV-18367: sibling distinct refactor/chore issues (e.g. splitting two
+	// different god-files, or closing two different subsystem gaps) must NOT
+	// trigger false positives.
+	it("does not flag sibling distinct refactor issues splitting different files (DEV-18367)", () => {
+		const matches = scoreDuplicateCandidates(
+			"Cycle 4 Wave 2: Split god-file cli/el-git/src/mr-merge.ts into clean domain modules (<500 LOC)",
+			[
+				issue(
+					"DEV-18301",
+					"Cycle 4 Wave 2: Split god-file cli/el-git/src/pipeline-watch.ts into clean domain modules (<500 LOC)",
+				),
+				issue(
+					"DEV-18302",
+					"Cycle 4 Wave 1: Decompose factory worker dispatch.ts into clean domain modules (<500 LOC)",
+				),
+			],
+		);
+		expect(matches).toEqual([]);
+	});
+
+	it("does not flag sibling distinct maintenance/gap-closing issues (DEV-18367)", () => {
+		const matches = scoreDuplicateCandidates(
+			"Phase 2 Step 3: Fix zero-coverage test check in factory worker oauth-token-refresh",
+			[
+				issue(
+					"DEV-18310",
+					"Phase 2 Step 3: Fix zero-coverage test check in factory worker webhook-signature-verifier",
+				),
+				issue(
+					"DEV-18311",
+					"Phase 2 Step 4: Remove dead batch slice code in factory worker sandbox-reaper",
+				),
+			],
+		);
+		expect(matches).toEqual([]);
+	});
+
+	// DEV-18367: short 1–2 token overlap never triggers even when Jaccard is 1.0.
+	it("does not trigger on 1–2 shared distinctive tokens (intersection < 3) (DEV-18367)", () => {
+		expect(DEFAULT_MIN_SHARED_TOKENS).toBe(3);
+		// 1 shared token ("oauth") — Jaccard 1.0, intersection 1 → ignored.
+		expect(
+			scoreDuplicateCandidates("Fix oauth", [issue("DEV-1", "Update oauth")]),
+		).toEqual([]);
+		// 2 shared tokens ("duplicate", "detection") — Jaccard 1.0, intersection 2 → ignored.
+		expect(
+			scoreDuplicateCandidates(
+				"Add duplicate detection to el-linear issues create",
+				[issue("DEV-2", "Fix duplicate detection in el-linear issues")],
+			),
+		).toEqual([]);
+		// 2 shared tokens ("split", "module" are stopwords anyway; even non-stopwords fail < 3).
+		expect(
+			scoreDuplicateCandidates("Refactor alpha bravo", [
+				issue("DEV-3", "Clean alpha bravo"),
+			]),
+		).toEqual([]);
+		// 3 shared distinctive tokens → triggers!
+		const threeShared = scoreDuplicateCandidates(
+			"Refactor alpha bravo charlie",
+			[issue("DEV-4", "Clean alpha bravo charlie")],
+		);
+		expect(threeShared).toHaveLength(1);
+		expect(threeShared[0].identifier).toBe("DEV-4");
+		expect(threeShared[0].score).toBe(1);
+	});
+});
+
+describe("isTerminalIssueState & hasHardBlockingDuplicate (DEV-18367)", () => {
+	it("recognizes completed, canceled, and duplicate state.type values as terminal", () => {
+		expect(
+			isTerminalIssueState({ id: "s1", name: "Done", type: "completed" }),
+		).toBe(true);
+		expect(
+			isTerminalIssueState({ id: "s2", name: "Shipped", type: "completed" }),
+		).toBe(true);
+		expect(
+			isTerminalIssueState({ id: "s3", name: "Canceled", type: "canceled" }),
+		).toBe(true);
+		expect(
+			isTerminalIssueState({ id: "s4", name: "Duplicate", type: "duplicate" }),
+		).toBe(true);
+		expect(
+			isTerminalIssueState({ id: "s5", name: "In Progress", type: "started" }),
+		).toBe(false);
+		expect(
+			isTerminalIssueState({ id: "s6", name: "Todo", type: "unstarted" }),
+		).toBe(false);
+		expect(
+			isTerminalIssueState({ id: "s7", name: "Backlog", type: "backlog" }),
+		).toBe(false);
+		expect(
+			isTerminalIssueState({ id: "s8", name: "Triage", type: "triage" }),
+		).toBe(false);
+		expect(isTerminalIssueState(undefined)).toBe(false);
+	});
+
+	it("falls back to state.name only when state.type is absent", () => {
+		expect(isTerminalIssueState({ id: "s1", name: "Done" })).toBe(true);
+		expect(isTerminalIssueState({ id: "s2", name: "Canceled" })).toBe(true);
+		expect(isTerminalIssueState({ id: "s3", name: "Duplicate" })).toBe(true);
+		expect(isTerminalIssueState({ id: "s4", name: "Todo" })).toBe(false);
+		// Explicit state.type wins over name.
+		expect(
+			isTerminalIssueState({ id: "s5", name: "Done", type: "started" }),
+		).toBe(false);
+	});
+
+	it("treats terminal-state matches as advisory-only even at similarity 1.0", () => {
+		const title = "Rewrite onboarding email sequence for enterprise customers";
+		const candidates = [
+			issue("DEV-101", title, {
+				state: { id: "s1", name: "Done", type: "completed" },
+			}),
+			issue("DEV-102", title, {
+				state: { id: "s2", name: "Canceled", type: "canceled" },
+			}),
+			issue("DEV-103", title, {
+				state: { id: "s3", name: "Duplicate", type: "duplicate" },
+			}),
+		];
+		const matches = scoreDuplicateCandidates(title, candidates);
+		expect(matches).toHaveLength(3);
+		expect(matches.every((m) => m.isTerminal)).toBe(true);
+		expect(hasHardBlockingDuplicate(matches)).toBe(false);
+	});
+
+	it("still hard-blocks when an open candidate meets the threshold alongside a terminal match", () => {
+		const title = "Rewrite onboarding email sequence for new customers";
+		const matches = scoreDuplicateCandidates(title, [
+			issue("DEV-201", title, {
+				state: { id: "s1", name: "Done", type: "completed" },
+			}),
+			issue(
+				"DEV-202",
+				"Rewrite onboarding email sequence for new enterprise customers",
+				{ state: { id: "s2", name: "In Progress", type: "started" } },
+			),
+		]);
+		expect(matches).toHaveLength(2);
+		expect(matches[0].identifier).toBe("DEV-201");
+		expect(matches[0].isTerminal).toBe(true);
+		expect(matches[1].identifier).toBe("DEV-202");
+		expect(matches[1].isTerminal).toBe(false);
+		expect(hasHardBlockingDuplicate(matches)).toBe(true);
+	});
+});
+
+describe("sharedTokenCount", () => {
+	it("counts shared tokens between two sets", () => {
+		expect(
+			sharedTokenCount(new Set(["a", "b", "c"]), new Set(["b", "c", "d"])),
+		).toBe(2);
+		expect(sharedTokenCount(new Set(), new Set(["a"]))).toBe(0);
 	});
 });
 
 describe("scoreDuplicateCandidates — general behavior", () => {
 	it("sorts matches by descending similarity", () => {
-		const newTitle = "Add duplicate detection to issues create";
+		const newTitle = "Migrate onboarding email sequence templates";
 		const candidates = [
-			issue("A", "Add detection to projects"), // lower overlap
-			issue("B", "Add duplicate detection to issues update"), // higher overlap
+			issue("A", "Migrate onboarding email templates for billing alerts"), // 4/7 ≈ 0.57
+			issue("B", "Migrate onboarding email sequence templates now"), // 5/6 ≈ 0.83
 		];
 		const matches = scoreDuplicateCandidates(newTitle, candidates, 0.2);
 		expect(matches.map((m) => m.identifier)).toEqual(["B", "A"]);
@@ -212,22 +396,23 @@ describe("scoreDuplicateCandidates — general behavior", () => {
 	});
 
 	it("respects a custom threshold", () => {
-		const newTitle = "Add foo bar baz";
-		const candidate = issue("C", "Add foo qux quux"); // ∩{add,foo}=2 ∪6 → 0.33
+		const newTitle = "alpha bravo charlie delta";
+		const candidate = issue("C", "alpha bravo charlie echo foxtrot golf"); // ∩=3 ∪=7 → 0.43
 		expect(scoreDuplicateCandidates(newTitle, [candidate], 0.5)).toEqual([]);
-		expect(scoreDuplicateCandidates(newTitle, [candidate], 0.3)).toHaveLength(
+		expect(scoreDuplicateCandidates(newTitle, [candidate], 0.4)).toHaveLength(
 			1,
 		);
 	});
 
 	it("defaults missing state/assignee to a dash", () => {
 		const [m] = scoreDuplicateCandidates(
-			"Add foo bar baz",
-			[issue("D", "Add foo bar qux")],
+			"alpha bravo charlie delta",
+			[issue("D", "alpha bravo charlie echo")],
 			0.2,
 		);
 		expect(m.state).toBe("—");
 		expect(m.assignee).toBe("—");
+		expect(m.isTerminal).toBe(false);
 	});
 
 	it("returns empty when the new title has no salient tokens", () => {

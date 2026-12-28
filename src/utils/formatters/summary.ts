@@ -428,8 +428,8 @@ export function formatIssueSummary(
 		recordUnprojectable("issue", selected.unprojectable);
 		headerFields = selected.fields;
 	} else {
-		// Default issue summary historically omits priority / estimate / dates —
-		// keep that surface stable unless the caller asks for those columns.
+		// Default issue summary historically omits priority / dates — keep that
+		// surface stable unless requested, while showing Estimate when set (DEV-18420).
 		const defaultLabels = new Set([
 			"state",
 			"assignee",
@@ -438,6 +438,9 @@ export function formatIssueSummary(
 			"milestone",
 			"labels",
 			"url",
+			...(issue.estimate !== undefined && issue.estimate !== null
+				? ["estimate"]
+				: []),
 		]);
 		headerFields = allFields.filter((f) =>
 			defaultLabels.has(f.label.toLowerCase()),
