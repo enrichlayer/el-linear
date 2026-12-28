@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+* **attachments:** `attachments create` now posts image uploads inline in an issue comment. Its JSON result contains `placement: "inline"`, `commentId`, `title` and the uploaded image's `url`. Use `--resource` to retain the attachment record and its existing JSON format. Non-image uploads continue to create attachment records.
+
 ### Removed
 
 * **issues:** remove the dormant consent-label receipt gate and the label advisor's post-create consent/receipt path. The optional `labelAdvisor.consent` JSON field is no longer emitted; ordinary advisor labels and `labelAdvisor.added` / `reason` are unchanged. Automation-side receipt preconditions are unchanged (DEV-15663).
